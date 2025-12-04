@@ -1,0 +1,331 @@
+// Prisma Schema for Solo Vivo Backend
+// Database: MySQL 8.0+
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// User profiles (synced with Supabase auth)
+model Profile {
+  id        String   @id @default(uuid())
+  userId    String   @unique @map("user_id") // Supabase auth.users.id
+  nome      String
+  email     String   @unique
+  avatarUrl String?  @map("avatar_url")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaios    Ensaio[]
+  fazendas   Fazenda[]
+  userRoles  UserRole[]
+  whatsappMessages WhatsAppMessage[]
+
+  @@map("profiles")
+}
+
+// User roles
+enum AppRole {
+  admin
+  parceiro
+  tecnico
+  produtor
+}
+
+model UserRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  role      AppRole
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  profile Profile @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@unique([userId, role])
+  @@map("user_roles")
+}
+
+// Farms
+model Fazenda {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  nome      String
+  logoUrl   String?  @map("logo_url")
+  endereco  String?
+  cidade    String?
+  estado    String?
+  telefone  String?
+  email     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  profile            Profile              @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  ensaios            Ensaio[]
+  configuracaoRelatorio ConfiguracaoRelatorio[]
+
+  @@map("fazendas")
+}
+
+// Report configurations
+model ConfiguracaoRelatorio {
+  id                      String   @id @default(uuid())
+  userId                  String   @map("user_id")
+  fazendaId               String?  @map("fazenda_id")
+  incluirLogo             Boolean  @default(true) @map("incluir_logo")
+  incluirRodapeCustomizado Boolean @default(false) @map("incluir_rodape_customizado")
+  textoRodape             String?  @map("texto_rodape")
+  camposAdicionais       Json     @default("[]") @map("campos_adicionais")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  fazenda Fazenda? @relation(fields: [fazendaId], references: [id], onDelete: Cascade)
+
+  @@map("configuracoes_relatorio")
+}
+
+// Main trials table
+model Ensaio {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  fazendaId   String?  @map("fazenda_id")
+  nome        String
+  cultura     String   // e.g., "Soja", "Milho"
+  safra       String   // e.g., "2024/25"
+  responsavel String?
+  status      EnsaioStatus @default(EM_ANDAMENTO)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  profile           Profile              @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  fazenda           Fazenda?             @relation(fields: [fazendaId], references: [id], onDelete: SetNull)
+  tratamento        Tratamento?
+  produtividade     Produtividade?
+  analiseSolo       AnaliseSolo?
+  localizacao       Localizacao?
+  parcelas          Parcela[]
+  eventos           EnsaioEvento[]
+  whatsappMessages  WhatsAppMessage[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("ensaios")
+}
+
+enum EnsaioStatus {
+  EM_ANDAMENTO
+  CONCLUIDO
+  CANCELADO
+  RASCUNHO
+}
+
+// Treatment protocol
+model Tratamento {
+  id            String   @id @default(uuid())
+  ensaioId      String   @unique @map("ensaio_id")
+  produto       String
+  lote          String?
+  dose          Float
+  unidade       String   @default("L/ha")
+  metodo        String?  // e.g., "Aplicação foliar"
+  equipamento   String?
+  dataAplicacao DateTime @map("data_aplicacao")
+  observacoes   String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@map("tratamentos")
+}
+
+// Productivity measurements
+model Produtividade {
+  id              String   @id @default(uuid())
+  ensaioId        String   @unique @map("ensaio_id")
+  tratamentoMedia Float    @map("tratamento_media")
+  controleMedia   Float    @map("controle_media")
+  unidade         String   @default("kg/ha")
+  delta           Float    // Calculated: tratamento - controle
+  deltaPct        Float    @map("delta_pct") // Calculated: (delta/controle) * 100
+  ic95Low         Float?   @map("ic95_low")
+  ic95High        Float?   @map("ic95_high")
+  fonte           String?  // e.g., "Colhedora com sensor Trimble"
+  dataColeta      DateTime @map("data_coleta")
+  observacoes     String?  @db.Text
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@map("produtividade")
+}
+
+// Soil analysis
+model AnaliseSolo {
+  id          String   @id @default(uuid())
+  ensaioId    String   @unique @map("ensaio_id")
+  phBaseline  Float?   @map("ph_baseline")
+  phPos       Float?   @map("ph_pos")
+  moBaseline  Float?   @map("mo_baseline") // Matéria Orgânica
+  moPos       Float?   @map("mo_pos")
+  pBaseline   Float?   @map("p_baseline") // Fósforo
+  pPos        Float?   @map("p_pos")
+  kBaseline   Float?   @map("k_baseline") // Potássio
+  kPos        Float?   @map("k_pos")
+  caBaseline  Float?   @map("ca_baseline") // Cálcio
+  caPos       Float?   @map("ca_pos")
+  mgBaseline  Float?   @map("mg_baseline") // Magnésio
+  mgPos       Float?   @map("mg_pos")
+  dataAnalise DateTime @map("data_analise")
+  laboratorio String?
+  observacoes  String?  @db.Text
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@map("analise_solo")
+}
+
+// Geographic location
+model Localizacao {
+  id            String   @id @default(uuid())
+  ensaioId      String   @unique @map("ensaio_id")
+  latitude      Float
+  longitude     Float
+  areaHectares  Float    @map("area_hectares")
+  altitude      Float?
+  tipoSolo      String?  @map("tipo_solo")
+  coordenadas   Json?    // Additional coordinates (polygon, etc.)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@map("localizacoes")
+}
+
+// Treatment/Control plots
+model Parcela {
+  id          String   @id @default(uuid())
+  ensaioId    String   @map("ensaio_id")
+  tipo        ParcelaTipo
+  areaHectares Float   @map("area_hectares")
+  coordenadas Json?    // Polygon coordinates
+  observacoes String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@map("parcelas")
+}
+
+enum ParcelaTipo {
+  TRATAMENTO
+  CONTROLE
+}
+
+// Trial events/history
+model EnsaioEvento {
+  id          String      @id @default(uuid())
+  ensaioId    String      @map("ensaio_id")
+  tipo        EventoTipo
+  titulo      String
+  descricao   String?     @db.Text
+  dados       Json?       // Additional event data
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  // Relations
+  ensaio Ensaio @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@index([ensaioId])
+  @@index([tipo])
+  @@map("ensaio_eventos")
+}
+
+enum EventoTipo {
+  CRIADO
+  ATUALIZADO
+  TRATAMENTO_ADICIONADO
+  PRODUTIVIDADE_REGISTRADA
+  SOLO_ANALISADO
+  STATUS_ALTERADO
+  OBSERVACAO
+  MIDIA_ADICIONADA
+}
+
+// WhatsApp messages
+model WhatsAppMessage {
+  id              String   @id @default(uuid())
+  userId          String?  @map("user_id")
+  ensaioId        String?  @map("ensaio_id")
+  fromNumber      String   @map("from_number")
+  toNumber        String   @map("to_number")
+  messageId       String   @unique @map("message_id") // WhatsApp message ID
+  messageType     MessageType @map("message_type")
+  text            String?  @db.Text
+  mediaUrl        String?  @map("media_url")
+  mediaType       String?  @map("media_type") // image, document, video, audio
+  locationLat     Float?   @map("location_lat")
+  locationLng     Float?   @map("location_lng")
+  locationName    String?  @map("location_name")
+  command         String?  // Parsed command (e.g., "/criar_ensaio")
+  commandData     Json?    @map("command_data") // Parsed command data
+  processed       Boolean  @default(false)
+  processedAt      DateTime? @map("processed_at")
+  error           String?  @db.Text
+  rawData         Json     @map("raw_data") // Original webhook payload
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  // Relations
+  profile Profile? @relation(fields: [userId], references: [userId], onDelete: SetNull)
+  ensaio  Ensaio?  @relation(fields: [ensaioId], references: [id], onDelete: SetNull)
+
+  @@index([fromNumber])
+  @@index([ensaioId])
+  @@index([processed])
+  @@index([createdAt])
+  @@map("whatsapp_messages")
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  DOCUMENT
+  VIDEO
+  AUDIO
+  LOCATION
+  CONTACT
+  STICKER
+}
+
+// ROI calculations (cached for performance)
+model RoiCalculo {
+  id              String   @id @default(uuid())
+  ensaioId        String   @unique @map("ensaio_id")
+  precoSaca       Float    @map("preco_saca")
+  custoTratamento Float   @map("custo_tratamento")
+  retornoBruto    Float    @map("retorno_bruto")
+  lucroLiquido    Float    @map("lucro_liquido")
+  roiPercentual   Float    @map("roi_percentual")
+  calculadoEm     DateTime @default(now()) @map("calculado_em")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("roi_calculos")
+}
+

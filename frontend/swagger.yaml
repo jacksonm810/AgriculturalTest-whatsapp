@@ -1,0 +1,815 @@
+openapi: 3.0.3
+info:
+  title: Solo Vivo - API de Gestão de Ensaios Agrícolas
+  description: |
+    API para gerenciamento de ensaios agrícolas comparativos, incluindo:
+    - Gestão de fazendas e perfis de usuários
+    - Ensaios com dados de produtividade, solo e ROI
+    - Configurações de relatórios personalizados
+    - Integração com WhatsApp via Twilio
+    
+    **Autenticação**: Todas as rotas protegidas requerem autenticação via Supabase Auth.
+    As políticas RLS (Row Level Security) garantem que usuários só acessem seus próprios dados.
+    
+  version: 1.0.0
+  contact:
+    name: Solo Vivo API Support
+    email: support@solovivo.com
+
+servers:
+  - url: https://jumafntwbwpywjbccuyf.supabase.co
+    description: Servidor Lovable Cloud (Supabase)
+  - url: https://jumafntwbwpywjbccuyf.supabase.co/functions/v1
+    description: Edge Functions
+
+tags:
+  - name: Fazendas
+    description: Operações relacionadas a fazendas
+  - name: Profiles
+    description: Perfis de usuários
+  - name: Configurações
+    description: Configurações de relatórios
+  - name: Roles
+    description: Gestão de permissões de usuários
+  - name: WhatsApp
+    description: Webhook de integração com WhatsApp
+  - name: Auth
+    description: Autenticação e autorização
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token JWT do Supabase Auth
+    
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: apikey
+      description: Chave pública do Supabase (anon key)
+
+  schemas:
+    Fazenda:
+      type: object
+      required:
+        - nome
+        - user_id
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: ID único da fazenda
+        nome:
+          type: string
+          description: Nome da fazenda
+          example: "Fazenda Santa Rita"
+        endereco:
+          type: string
+          description: Endereço completo
+          example: "Rodovia BR-153, Km 45"
+        cidade:
+          type: string
+          example: "Uberlândia"
+        estado:
+          type: string
+          example: "MG"
+        email:
+          type: string
+          format: email
+          example: "contato@fazenda.com"
+        telefone:
+          type: string
+          example: "+55 34 99999-9999"
+        logo_url:
+          type: string
+          format: uri
+          description: URL do logo armazenado no bucket fazenda-logos
+        user_id:
+          type: string
+          format: uuid
+          description: ID do usuário proprietário
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Profile:
+      type: object
+      required:
+        - nome
+        - email
+        - user_id
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: Referência ao usuário do Supabase Auth
+        nome:
+          type: string
+          example: "João Silva"
+        email:
+          type: string
+          format: email
+          example: "joao.silva@email.com"
+        avatar_url:
+          type: string
+          format: uri
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ConfiguracaoRelatorio:
+      type: object
+      required:
+        - user_id
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        fazenda_id:
+          type: string
+          format: uuid
+          nullable: true
+        incluir_logo:
+          type: boolean
+          default: true
+          description: Se deve incluir logo no relatório
+        incluir_rodape_customizado:
+          type: boolean
+          default: false
+        texto_rodape:
+          type: string
+          nullable: true
+          example: "Este relatório é confidencial"
+        campos_adicionais:
+          type: array
+          items:
+            type: object
+            properties:
+              label:
+                type: string
+              value:
+                type: string
+          description: Campos customizados (pares label-value)
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UserRole:
+      type: object
+      required:
+        - user_id
+        - role
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [admin, parceiro, tecnico, produtor]
+          description: |
+            - admin: Acesso total
+            - parceiro: Edição de ensaios
+            - tecnico: Leitura e simulações
+            - produtor: Leitura e simulações (role padrão)
+        created_at:
+          type: string
+          format: date-time
+
+    WhatsAppWebhookVerification:
+      type: object
+      properties:
+        hub.mode:
+          type: string
+          example: "subscribe"
+        hub.verify_token:
+          type: string
+          description: Token de verificação configurado
+        hub.challenge:
+          type: string
+          description: Challenge string para verificação
+
+    WhatsAppIncomingMessage:
+      type: object
+      properties:
+        From:
+          type: string
+          example: "whatsapp:+5534999999999"
+          description: Número do remetente no formato WhatsApp
+        Body:
+          type: string
+          example: "Olá, gostaria de informações"
+          description: Texto da mensagem recebida
+        MessageSid:
+          type: string
+          description: ID da mensagem do Twilio
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Mensagem de erro
+        details:
+          type: string
+          description: Detalhes adicionais do erro
+
+security:
+  - BearerAuth: []
+  - ApiKeyAuth: []
+
+paths:
+  /rest/v1/fazendas:
+    get:
+      tags:
+        - Fazendas
+      summary: Lista todas as fazendas do usuário
+      description: Retorna todas as fazendas pertencentes ao usuário autenticado (RLS aplicado)
+      parameters:
+        - name: select
+          in: query
+          schema:
+            type: string
+          description: Campos a retornar (ex: id,nome,cidade)
+        - name: order
+          in: query
+          schema:
+            type: string
+          description: Ordenação (ex: created_at.desc)
+      responses:
+        '200':
+          description: Lista de fazendas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Fazenda'
+        '401':
+          description: Não autenticado
+
+    post:
+      tags:
+        - Fazendas
+      summary: Cria nova fazenda
+      description: Cria uma fazenda associada ao usuário autenticado
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - nome
+              properties:
+                nome:
+                  type: string
+                endereco:
+                  type: string
+                cidade:
+                  type: string
+                estado:
+                  type: string
+                email:
+                  type: string
+                telefone:
+                  type: string
+                logo_url:
+                  type: string
+      responses:
+        '201':
+          description: Fazenda criada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Fazenda'
+        '400':
+          description: Dados inválidos
+        '401':
+          description: Não autenticado
+
+  /rest/v1/fazendas/{id}:
+    get:
+      tags:
+        - Fazendas
+      summary: Obtém detalhes de uma fazenda
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detalhes da fazenda
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Fazenda'
+        '404':
+          description: Fazenda não encontrada
+        '401':
+          description: Não autenticado
+
+    patch:
+      tags:
+        - Fazendas
+      summary: Atualiza fazenda
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nome:
+                  type: string
+                endereco:
+                  type: string
+                cidade:
+                  type: string
+                estado:
+                  type: string
+                email:
+                  type: string
+                telefone:
+                  type: string
+                logo_url:
+                  type: string
+      responses:
+        '200':
+          description: Fazenda atualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Fazenda'
+        '404':
+          description: Fazenda não encontrada
+        '401':
+          description: Não autenticado
+
+    delete:
+      tags:
+        - Fazendas
+      summary: Remove fazenda
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Fazenda removida
+        '404':
+          description: Fazenda não encontrada
+        '401':
+          description: Não autenticado
+
+  /rest/v1/profiles:
+    get:
+      tags:
+        - Profiles
+      summary: Lista perfis
+      description: Perfis são visíveis para todos os usuários autenticados
+      responses:
+        '200':
+          description: Lista de perfis
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Profile'
+
+    post:
+      tags:
+        - Profiles
+      summary: Cria perfil
+      description: Criado automaticamente via trigger ao registrar usuário
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - nome
+                - email
+              properties:
+                nome:
+                  type: string
+                email:
+                  type: string
+                avatar_url:
+                  type: string
+      responses:
+        '201':
+          description: Perfil criado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+
+  /rest/v1/profiles/{id}:
+    patch:
+      tags:
+        - Profiles
+      summary: Atualiza perfil próprio
+      description: Usuários só podem atualizar seu próprio perfil (RLS)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nome:
+                  type: string
+                avatar_url:
+                  type: string
+      responses:
+        '200':
+          description: Perfil atualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+
+  /rest/v1/configuracoes_relatorio:
+    get:
+      tags:
+        - Configurações
+      summary: Lista configurações de relatório
+      description: Retorna configurações do usuário autenticado
+      responses:
+        '200':
+          description: Lista de configurações
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConfiguracaoRelatorio'
+
+    post:
+      tags:
+        - Configurações
+      summary: Cria configuração de relatório
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fazenda_id:
+                  type: string
+                  format: uuid
+                incluir_logo:
+                  type: boolean
+                incluir_rodape_customizado:
+                  type: boolean
+                texto_rodape:
+                  type: string
+                campos_adicionais:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        '201':
+          description: Configuração criada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfiguracaoRelatorio'
+
+  /rest/v1/user_roles:
+    get:
+      tags:
+        - Roles
+      summary: Lista roles do usuário
+      description: Retorna roles do usuário autenticado (somente leitura)
+      responses:
+        '200':
+          description: Lista de roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserRole'
+
+  /rest/v1/rpc/has_role:
+    post:
+      tags:
+        - Roles
+      summary: Verifica se usuário tem role específica
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - _user_id
+                - _role
+              properties:
+                _user_id:
+                  type: string
+                  format: uuid
+                _role:
+                  type: string
+                  enum: [admin, parceiro, tecnico, produtor]
+      responses:
+        '200':
+          description: Resultado da verificação
+          content:
+            application/json:
+              schema:
+                type: boolean
+
+  /rest/v1/rpc/get_user_roles:
+    post:
+      tags:
+        - Roles
+      summary: Obtém todas as roles de um usuário
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - _user_id
+              properties:
+                _user_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Lista de roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+                  enum: [admin, parceiro, tecnico, produtor]
+
+  /functions/v1/whatsapp-webhook:
+    get:
+      tags:
+        - WhatsApp
+      summary: Verificação do webhook WhatsApp
+      description: |
+        Endpoint para verificação inicial do webhook pelo Twilio/WhatsApp.
+        Valida o token e retorna o challenge.
+      security: []
+      parameters:
+        - name: hub.mode
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "subscribe"
+        - name: hub.verify_token
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Deve corresponder ao WHATSAPP_VERIFY_TOKEN configurado
+        - name: hub.challenge
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Webhook verificado com sucesso
+          content:
+            text/plain:
+              schema:
+                type: string
+                description: Retorna o challenge recebido
+        '403':
+          description: Token de verificação inválido
+
+    post:
+      tags:
+        - WhatsApp
+      summary: Recebe mensagens do WhatsApp
+      description: |
+        Webhook para receber mensagens enviadas via WhatsApp através do Twilio.
+        Processa a mensagem e envia resposta automática.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WhatsAppIncomingMessage'
+      responses:
+        '200':
+          description: Mensagem recebida e processada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "success"
+                  message:
+                    type: string
+                    example: "Webhook received"
+        '500':
+          description: Erro ao processar webhook
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /storage/v1/object/fazenda-logos/{filename}:
+    post:
+      tags:
+        - Storage
+      summary: Upload de logo de fazenda
+      description: |
+        Faz upload de logo para o bucket público 'fazenda-logos'.
+        Formatos aceitos: PNG, JPG, JPEG, GIF, SVG
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Nome do arquivo (ex: logo-fazenda-123.png)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Upload realizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Key:
+                    type: string
+                    example: "fazenda-logos/logo-fazenda-123.png"
+        '400':
+          description: Arquivo inválido
+
+    get:
+      tags:
+        - Storage
+      summary: Download de logo de fazenda
+      description: Obtém logo público do bucket
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Imagem do logo
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+
+  /auth/v1/signup:
+    post:
+      tags:
+        - Auth
+      summary: Registro de novo usuário
+      description: |
+        Cria nova conta de usuário. Auto-confirm está habilitado.
+        Trigger automático cria perfil e atribui role 'produtor'.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 6
+                data:
+                  type: object
+                  properties:
+                    nome:
+                      type: string
+      responses:
+        '200':
+          description: Usuário criado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    type: object
+                  session:
+                    type: object
+
+  /auth/v1/token:
+    post:
+      tags:
+        - Auth
+      summary: Login de usuário
+      description: Autentica usuário e retorna token JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                grant_type:
+                  type: string
+                  default: "password"
+      responses:
+        '200':
+          description: Login bem-sucedido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                    example: "bearer"
+                  expires_in:
+                    type: integer
+                  refresh_token:
+                    type: string

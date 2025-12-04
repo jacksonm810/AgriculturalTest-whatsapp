@@ -1,0 +1,135 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
+All colors MUST be HSL.
+*/
+
+@layer base {
+  :root {
+    /* Solo Vivo Design System - All colors in HSL */
+    --background: 40 27% 94%; /* Bege Claro */
+    --foreground: 23 48% 25%; /* Marrom Solo */
+
+    --card: 0 0% 100%;
+    --card-foreground: 23 48% 25%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 23 48% 25%;
+
+    --primary: 135 63% 33%; /* Verde Campo */
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 120 39% 62%; /* Verde Folha */
+    --secondary-foreground: 23 48% 25%;
+
+    --muted: 40 27% 88%;
+    --muted-foreground: 0 0% 37%; /* Cinza Taupe */
+
+    --accent: 41 86% 60%; /* Amarelo Dourado */
+    --accent-foreground: 23 48% 25%;
+
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 37% / 0.2; /* Cinza Taupe com opacidade */
+    --input: 0 0% 37% / 0.15;
+    --ring: 207 51% 56%; /* Azul Agritech */
+
+    --link: 207 51% 56%; /* Azul Agritech */
+    
+    --chart-1: 207 51% 56%; /* Azul Agritech */
+    --chart-2: 135 63% 33%; /* Verde Campo */
+    --chart-3: 120 39% 62%; /* Verde Folha */
+    --chart-4: 41 86% 60%; /* Amarelo Dourado */
+    --chart-5: 23 48% 25%; /* Marrom Solo */
+
+    --radius: 0.5rem;
+    
+    /* Transitions */
+    --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+    --sidebar-background: 0 0% 98%;
+
+    --sidebar-foreground: 240 5.3% 26.1%;
+
+    --sidebar-primary: 240 5.9% 10%;
+
+    --sidebar-primary-foreground: 0 0% 98%;
+
+    --sidebar-accent: 240 4.8% 95.9%;
+
+    --sidebar-accent-foreground: 240 5.9% 10%;
+
+    --sidebar-border: 220 13% 91%;
+
+    --sidebar-ring: 217.2 91.2% 59.8%;
+  }
+
+  .dark {
+    --background: 23 48% 15%; /* Marrom Solo escuro */
+    --foreground: 40 27% 94%;
+
+    --card: 23 48% 20%;
+    --card-foreground: 40 27% 94%;
+
+    --popover: 23 48% 20%;
+    --popover-foreground: 40 27% 94%;
+
+    --primary: 135 63% 33%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 120 39% 45%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 23 48% 25%;
+    --muted-foreground: 0 0% 60%;
+
+    --accent: 41 86% 60%;
+    --accent-foreground: 23 48% 15%;
+
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 37% / 0.3;
+    --input: 0 0% 37% / 0.2;
+    --ring: 207 51% 56%;
+    --sidebar-background: 240 5.9% 10%;
+    --sidebar-foreground: 240 4.8% 95.9%;
+    --sidebar-primary: 224.3 76.3% 48%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 240 3.7% 15.9%;
+    --sidebar-accent-foreground: 240 4.8% 95.9%;
+    --sidebar-border: 240 3.7% 15.9%;
+    --sidebar-ring: 217.2 91.2% 59.8%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  a {
+    @apply text-[hsl(var(--link))] hover:underline transition-colors;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply bg-primary text-primary-foreground hover:bg-secondary transition-all duration-300 font-medium;
+  }
+  
+  .card-subtle {
+    @apply bg-card border border-border rounded-lg shadow-sm hover:shadow-md transition-shadow duration-300;
+  }
+  
+  .text-balance {
+    text-wrap: balance;
+  }
+}
