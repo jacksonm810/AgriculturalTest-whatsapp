@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
+import jwt from 'jsonwebtoken';
 import { createClient } from '@supabase/supabase-js';
 import prisma from '../config/database';
 import { logger } from '../utils/logger';
@@ -11,6 +12,7 @@ const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseAnonKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY;
 const supabaseServiceKey =
   process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+const supabaseJwtSecret = process.env.SUPABASE_JWT_SECRET;
 
 if (!supabaseUrl) {
   throw new Error('SUPABASE_URL is required (set it in your .env file).');
@@ -26,11 +28,26 @@ if (!supabaseServiceKey) {
   );
 }
 
-// Use anon key for verifying user tokens (getUser)
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
 // Use service role key for admin operations (bypassing RLS)
 // Exported for use in other modules that need admin access
 export const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+
+// Simple in-memory cache for verified users (avoids repeated Supabase calls)
+const userCache = new Map<string, { user: any; timestamp: number }>();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+function getCachedUser(userId: string): any | null {
+  const cached = userCache.get(userId);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    return cached.user;
+  }
+  userCache.delete(userId);
+  return null;
+}
+
+function setCachedUser(userId: string, user: any): void {
+  userCache.set(userId, { user, timestamp: Date.now() });
+}
 
 export interface AuthRequest extends Request {
   user?: {
@@ -67,71 +84,131 @@ export const authenticate = async (
       return;
     }
 
-    // Verify token with Supabase using anon key
-    // getUser(token) verifies the JWT token and returns the user
+    let userId: string;
+    let userEmail: string;
+    let userMetadata: any = {};
+
+    // First try local JWT verification (fast, no network)
+    if (supabaseJwtSecret) {
+      try {
+        const decoded = jwt.verify(token, supabaseJwtSecret) as any;
+        userId = decoded.sub;
+        userEmail = decoded.email || '';
+        userMetadata = decoded.user_metadata || {};
+        
+        logger.debug('Token verified locally for user:', userId);
+      } catch (jwtError: any) {
+        logger.warn('Local JWT verification failed:', jwtError.message);
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Invalid or expired token'
+        });
+        return;
+      }
+    } else {
+      // Fallback: Verify with Supabase (slower, requires network)
+      logger.warn('SUPABASE_JWT_SECRET not set, using remote verification (slower)');
+      
+      const supabase = createClient(supabaseUrl!, supabaseAnonKey!);
+      
+      try {
     const { data: { user }, error } = await supabase.auth.getUser(token);
 
     if (error || !user) {
-      logger.error('Token verification failed:', {
-        error: error?.message || 'Unknown error',
-        errorCode: error?.status,
-        tokenLength: token.length
-      });
-      res.status(401).json({
+          logger.error('Token verification failed:', {
+            error: error?.message || 'Unknown error',
+            errorCode: error?.status,
+            tokenLength: token.length
+          });
+          res.status(401).json({
         error: 'Unauthorized',
         message: 'Invalid or expired token'
       });
-      return;
-    }
+          return;
+        }
 
-    // Get user profile from database, or create it if it doesn't exist
-    let profile = await prisma.profile.findUnique({
-      where: { userId: user.id }
-    });
-
-    if (!profile) {
-      // Profile doesn't exist in MySQL, create it
-      // This happens when user was created in Supabase but profile wasn't synced to MySQL
-      logger.info(`Creating profile for user ${user.id} (${user.email})`);
-      
-      try {
-        profile = await prisma.profile.create({
-          data: {
-            userId: user.id,
-            email: user.email || '',
-            nome: (user.user_metadata?.nome as string) || user.email?.split('@')[0] || 'Usuário',
-            avatarUrl: user.user_metadata?.avatar_url || null,
-          }
+        userId = user.id;
+        userEmail = user.email || '';
+        userMetadata = user.user_metadata || {};
+      } catch (fetchError: any) {
+        logger.error('Supabase verification error:', fetchError.message);
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Token verification failed due to network error. Please try again.'
         });
-        
-        // Also create default role for the user
-        await prisma.userRole.create({
-          data: {
-            userId: user.id,
-            role: 'produtor', // Default role
-          }
-        }).catch((err) => {
-          // Ignore if role already exists
-          logger.warn(`Could not create default role for user ${user.id}:`, err);
-        });
-        
-        logger.info(`Profile created successfully for user ${user.id}`);
-      } catch (createError: any) {
-        logger.error('Failed to create profile:', createError);
-        // If creation fails, still return 404 to maintain security
-        res.status(404).json({
-        error: 'Not Found',
-          message: 'User profile not found and could not be created'
-      });
         return;
       }
+    }
+
+    // Check cache for profile
+    let profile = getCachedUser(userId);
+
+    if (!profile) {
+      // Get user profile from database, or create it if it doesn't exist
+      profile = await prisma.profile.findUnique({
+        where: { userId: userId }
+      });
+
+      if (!profile) {
+        // Profile doesn't exist in MySQL, create it
+        logger.info(`Creating profile for user ${userId} (${userEmail})`);
+        
+        try {
+          profile = await prisma.profile.create({
+            data: {
+              userId: userId,
+              email: userEmail,
+              nome: (userMetadata?.nome as string) || userEmail?.split('@')[0] || 'Usuário',
+              avatarUrl: userMetadata?.avatar_url || null,
+            }
+          });
+          
+          // Also create default role for the user
+          await prisma.userRole.create({
+            data: {
+              userId: userId,
+              role: 'produtor', // Default role
+            }
+          }).catch((err) => {
+            // Ignore if role already exists
+            logger.warn(`Could not create default role for user ${userId}:`, err);
+          });
+          
+          logger.info(`Profile created successfully for user ${userId}`);
+        } catch (createError: any) {
+          // Check if it's a duplicate error (race condition)
+          if (createError.code === 'P2002') {
+            profile = await prisma.profile.findUnique({
+              where: { userId: userId }
+            });
+            if (!profile) {
+              logger.error('Failed to find profile after duplicate error:', createError);
+              res.status(500).json({
+                error: 'Internal Error',
+                message: 'Failed to retrieve user profile'
+              });
+              return;
+            }
+          } else {
+            logger.error('Failed to create profile:', createError);
+            res.status(500).json({
+              error: 'Internal Error',
+              message: 'User profile could not be created'
+      });
+            return;
+          }
+        }
+      }
+      
+      // Cache the profile
+      setCachedUser(userId, profile);
     }
 
     // Attach user to request
     req.user = {
       id: profile.id,
       email: profile.email,
-      userId: user.id
+      userId: userId
     };
 
     next();
@@ -175,4 +252,3 @@ export const authorizeResource = (_resourceUserIdField: string = 'userId') => {
     }
   };
 };
-

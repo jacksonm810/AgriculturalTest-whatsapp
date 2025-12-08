@@ -315,4 +315,64 @@ export async function deleteFazenda(id: string): Promise<{ success: boolean; mes
   });
 }
 
+// ---- Profile Operations ----
 
+export interface ProfileData {
+  id: string;
+  userId: string;
+  nome: string;
+  email: string;
+  telefone?: string | null;
+  telefoneVerificado?: boolean;
+  avatarUrl?: string | null;
+  roles?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface UpdateProfilePayload {
+  nome?: string;
+  telefone?: string;
+  avatarUrl?: string | null;
+}
+
+export interface WhatsAppMessageItem {
+  id: string;
+  fromNumber: string;
+  messageType: string;
+  text?: string | null;
+  command?: string | null;
+  processed: boolean;
+  ensaio?: { id: string; nome: string } | null;
+  createdAt: string;
+}
+
+export async function fetchProfile(): Promise<{ data: ProfileData }> {
+  return apiFetch<{ data: ProfileData }>('/api/profile');
+}
+
+export async function updateProfile(data: UpdateProfilePayload): Promise<{ data: ProfileData; message: string }> {
+  return apiFetch<{ data: ProfileData; message: string }>('/api/profile', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function verifyPhone(): Promise<{ message: string; verified: boolean }> {
+  return apiFetch<{ message: string; verified: boolean }>('/api/profile/verify-phone', {
+    method: 'POST',
+  });
+}
+
+export async function fetchWhatsAppMessages(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<{ data: WhatsAppMessageItem[]; count: number }> {
+  const searchParams = new URLSearchParams();
+  if (params?.limit) searchParams.set('limit', String(params.limit));
+  if (params?.offset) searchParams.set('offset', String(params.offset));
+
+  const query = searchParams.toString();
+  const path = `/api/profile/whatsapp-messages${query ? `?${query}` : ''}`;
+  return apiFetch<{ data: WhatsAppMessageItem[]; count: number }>(path);
+}

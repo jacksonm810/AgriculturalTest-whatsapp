@@ -1,60 +1,70 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { logger } from '../utils/logger';
 
+export interface SendMessageResult {
+  success: boolean;
+  messageId?: string;
+  error?: string;
+}
+
 /**
- * Send a WhatsApp message to a phone number.
- *
- * This is a minimal placeholder implementation that logs the message
- * and, if configured, can call an external WhatsApp provider API.
+ * Send a WhatsApp message via Twilio
  */
 export async function sendMessage(
   to: string,
-  text: string
-): Promise<void> {
-  const provider = process.env.WHATSAPP_PROVIDER || 'log';
+  text: string,
+  mediaUrl?: string
+): Promise<SendMessageResult> {
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  const fromNumber = process.env.TWILIO_WHATSAPP_NUMBER;
 
-  // Always log outgoing messages for observability
-  logger.info('Sending WhatsApp message', { to, text, provider });
+  // Always log outgoing messages
+  logger.info('Sending WhatsApp message', { to, hasMedia: !!mediaUrl });
 
-  // If no external provider is configured, just log and return
-  if (provider === 'log') {
-    return;
+  // Development mode - just log
+  if (!accountSid || !authToken || !fromNumber) {
+    logger.info('WhatsApp message (dev mode):', { to, text });
+    return { success: true, messageId: `dev-${Date.now()}` };
   }
 
-  // Example: Twilio WhatsApp (pseudo-implementation, to be adapted)
-  if (provider === 'twilio') {
-    const accountSid = process.env.TWILIO_ACCOUNT_SID;
-    const authToken = process.env.TWILIO_AUTH_TOKEN;
-    const fromNumber = process.env.TWILIO_WHATSAPP_NUMBER;
+  const url = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
+  
+  // Format phone number
+  const toNumber = to.startsWith('whatsapp:') ? to : `whatsapp:+${to.replace(/[^\d]/g, '')}`;
+  const fromFormatted = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
 
-    if (!accountSid || !authToken || !fromNumber) {
-      logger.warn('Twilio WhatsApp credentials are not fully configured.');
-      return;
-    }
+  const params: Record<string, string> = {
+    From: fromFormatted,
+    To: toNumber,
+    Body: text
+  };
 
-    const url = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
+  // Add media if provided
+  if (mediaUrl) {
+    params.MediaUrl = mediaUrl;
+  }
 
-    try {
-      await axios.post(
-        url,
-        new URLSearchParams({
-          From: fromNumber,
-          To: to.startsWith('whatsapp:') ? to : `whatsapp:${to}`,
-          Body: text
-        }),
-        {
-          auth: {
-            username: accountSid,
-            password: authToken
-          }
-        }
-      );
-    } catch (error: any) {
-      logger.error('Error sending WhatsApp message via Twilio', {
-        error: error.message
-      });
-    }
+  try {
+    const response = await axios.post(url, new URLSearchParams(params), {
+      auth: {
+        username: accountSid,
+        password: authToken
+      }
+    });
+
+    logger.info('Twilio message sent', { sid: response.data.sid, to: toNumber });
+
+    return { success: true, messageId: response.data.sid };
+  } catch (error) {
+    const axiosError = error as AxiosError;
+    const errorMessage = (axiosError.response?.data as any)?.message || axiosError.message;
+    
+    logger.error('Twilio API error:', {
+      status: axiosError.response?.status,
+      message: errorMessage
+    });
+
+    return { success: false, error: errorMessage };
   }
 }
-
-

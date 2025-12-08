@@ -1,6 +1,8 @@
 import PDFDocument from 'pdfkit';
 import prisma from '../config/database';
 import { getTrialKPIs } from './kpiService';
+import { uploadReport, getSignedDownloadUrl } from './storageService';
+import { logger } from '../utils/logger';
 
 interface EnsaioData {
   id: string;
@@ -259,5 +261,130 @@ function addFooter(doc: any, config: any): void {
       { align: 'right' }
     );
   }
+}
+
+/**
+ * Generate PDF report and upload to S3
+ * Returns the URL to the stored report
+ */
+export async function generateAndStoreReport(
+  ensaioId: string,
+  userId: string
+): Promise<{ url: string; signedUrl: string; reportId: string } | null> {
+  try {
+    // Fetch complete ensaio data
+    const ensaio = await prisma.ensaio.findFirst({
+      where: {
+        id: ensaioId,
+        userId,
+      },
+      include: {
+        fazenda: true,
+        tratamento: true,
+        produtividade: true,
+        analiseSolo: true,
+        localizacao: true,
+      },
+    });
+
+    if (!ensaio) {
+      logger.error('Ensaio not found for PDF generation', { ensaioId });
+      return null;
+    }
+
+    // Generate PDF buffer
+    const pdfBuffer = await generatePDFReport(ensaio, userId);
+
+    // Upload to S3
+    const uploadResult = await uploadReport(pdfBuffer, ensaioId, ensaio.nome);
+
+    if (!uploadResult.success || !uploadResult.key || !uploadResult.url) {
+      logger.error('Failed to upload PDF to S3', { error: uploadResult.error });
+      return null;
+    }
+
+    // Save report record to database
+    const report = await prisma.relatorio.create({
+      data: {
+        ensaioId,
+        userId,
+        nome: `Relatório - ${ensaio.nome}`,
+        s3Key: uploadResult.key,
+        s3Url: uploadResult.url,
+        tamanho: pdfBuffer.length,
+      },
+    });
+
+    // Generate signed URL for download
+    const signedUrl = await getSignedDownloadUrl(uploadResult.key, 86400); // 24 hours
+
+    logger.info('PDF report generated and stored', {
+      reportId: report.id,
+      ensaioId,
+      s3Key: uploadResult.key,
+    });
+
+    return {
+      url: uploadResult.url,
+      signedUrl: signedUrl || uploadResult.url,
+      reportId: report.id,
+    };
+  } catch (error: any) {
+    logger.error('Error generating and storing report:', error);
+    return null;
+  }
+}
+
+/**
+ * Get all reports for an ensaio
+ */
+export async function getEnsaioReports(
+  ensaioId: string,
+  userId: string
+): Promise<any[]> {
+  const reports = await prisma.relatorio.findMany({
+    where: {
+      ensaioId,
+      userId,
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  // Generate signed URLs
+  return Promise.all(
+    reports.map(async (report) => ({
+      ...report,
+      downloadUrl: await getSignedDownloadUrl(report.s3Key, 3600),
+    }))
+  );
+}
+
+/**
+ * Delete a report
+ */
+export async function deleteReport(
+  reportId: string,
+  userId: string
+): Promise<boolean> {
+  const report = await prisma.relatorio.findFirst({
+    where: {
+      id: reportId,
+      userId,
+    },
+  });
+
+  if (!report) {
+    return false;
+  }
+
+  // Import deleteFile here to avoid circular dependency
+  const { deleteFile } = await import('./storageService');
+  await deleteFile(report.s3Key);
+
+  await prisma.relatorio.delete({
+    where: { id: reportId },
+  });
+
+  return true;
 }
 

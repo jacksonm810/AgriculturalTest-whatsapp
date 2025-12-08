@@ -4,6 +4,10 @@ import { logger } from '../utils/logger';
 import { parseCommand, parseNaturalLanguage } from './parser';
 import { WhatsAppService } from './service';
 import prisma from '../config/database';
+import { uploadFromUrl, S3_FOLDERS } from '../services/storageService';
+
+// Media type enum (matches Prisma schema)
+type MediaTipo = 'IMAGEM' | 'DOCUMENTO' | 'VIDEO' | 'AUDIO';
 
 /**
  * Verify webhook signature (Meta WhatsApp Business API)
@@ -202,29 +206,96 @@ async function processMessage(message: any, metadata: any): Promise<void> {
  * Process message from Twilio
  */
 async function processTwilioMessage(payload: any): Promise<void> {
-  // Similar to processMessage but adapted for Twilio format
-  const fromNumber = payload.From.replace('whatsapp:', '');
-  const text = payload.Body || '';
+  try {
+    const fromNumber = payload.From.replace('whatsapp:', '');
+    const text = payload.Body || '';
+    const numMedia = parseInt(payload.NumMedia || '0');
 
-  const profile = await findUserByPhoneNumber(fromNumber);
-  if (!profile) {
-    return;
-  }
+    logger.info('Processing Twilio message', {
+      from: fromNumber,
+      hasText: !!text,
+      numMedia,
+    });
 
-  const savedMessage = await prisma.whatsAppMessage.create({
-    data: {
-      userId: profile.userId,
-      fromNumber,
-      toNumber: payload.To?.replace('whatsapp:', '') || '',
-      messageId: payload.MessageSid || '',
-      messageType: 'TEXT',
-      text,
-      rawData: payload as any
+    const profile = await findUserByPhoneNumber(fromNumber);
+    if (!profile) {
+      logger.warn(`No user found for Twilio message from: ${fromNumber}`);
+      return;
     }
-  });
 
-  if (text) {
-    await processCommand(text, savedMessage, profile);
+    // Determine message type
+    let messageType: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VIDEO' | 'AUDIO' = 'TEXT';
+    let mediaUrl: string | null = null;
+    let mediaContentType: string | null = null;
+
+    if (numMedia > 0) {
+      mediaUrl = payload.MediaUrl0;
+      mediaContentType = payload.MediaContentType0;
+
+      // Determine type from content type
+      if (mediaContentType?.startsWith('image/')) {
+        messageType = 'IMAGE';
+      } else if (mediaContentType?.startsWith('video/')) {
+        messageType = 'VIDEO';
+      } else if (mediaContentType?.startsWith('audio/')) {
+        messageType = 'AUDIO';
+      } else {
+        messageType = 'DOCUMENT';
+      }
+    }
+
+    // Handle location if present (Twilio sends as Latitude/Longitude)
+    const hasLocation = payload.Latitude && payload.Longitude;
+    const locationLat = hasLocation ? parseFloat(payload.Latitude) : null;
+    const locationLng = hasLocation ? parseFloat(payload.Longitude) : null;
+
+    const savedMessage = await prisma.whatsAppMessage.create({
+      data: {
+        userId: profile.userId,
+        fromNumber,
+        toNumber: payload.To?.replace('whatsapp:', '') || '',
+        messageId: payload.MessageSid || `twilio-${Date.now()}`,
+        messageType: hasLocation ? 'LOCATION' : messageType,
+        text: text || null,
+        mediaUrl,
+        mediaType: mediaContentType,
+        locationLat,
+        locationLng,
+        rawData: payload as any,
+      },
+    });
+
+    // Process media if present
+    if (mediaUrl && numMedia > 0) {
+      const mediaTypeMap: Record<string, string> = {
+        'IMAGE': 'image',
+        'VIDEO': 'video',
+        'AUDIO': 'audio',
+        'DOCUMENT': 'document',
+      };
+      await processMedia(
+        mediaUrl,
+        mediaTypeMap[messageType] || 'document',
+        savedMessage,
+        profile
+      );
+    }
+
+    // Process location if present
+    if (hasLocation) {
+      await processLocation(
+        { lat: locationLat!, lng: locationLng! },
+        savedMessage,
+        profile
+      );
+    }
+
+    // Process command if text exists
+    if (text) {
+      await processCommand(text, savedMessage, profile);
+    }
+  } catch (error: any) {
+    logger.error('Error processing Twilio message:', error);
   }
 }
 
@@ -282,18 +353,91 @@ async function processLocation(
 }
 
 /**
- * Process media message
+ * Process media message - download from Twilio and upload to S3
  */
 async function processMedia(
-  mediaId: string,
+  mediaUrl: string,
   mediaType: string,
-  _message: any,
-  _profile: any
+  message: any,
+  profile: any
 ): Promise<void> {
-  // Download media from WhatsApp API
-  // Save to S3 or local storage
-  // Link to trial
-  logger.info('Processing media:', { mediaId, mediaType });
+  try {
+    logger.info('Processing media:', { mediaUrl, mediaType, userId: profile.userId });
+
+    // Map media type to our enum
+    const tipoMap: Record<string, MediaTipo> = {
+      'image': 'IMAGEM',
+      'document': 'DOCUMENTO',
+      'video': 'VIDEO',
+      'audio': 'AUDIO',
+    };
+
+    const tipo = tipoMap[mediaType] || 'DOCUMENTO';
+
+    // Get file extension from media type
+    const extMap: Record<string, string> = {
+      'image': '.jpg',
+      'document': '.pdf',
+      'video': '.mp4',
+      'audio': '.ogg',
+    };
+    
+    const ext = extMap[mediaType] || '';
+    const filename = `whatsapp-${message.id}${ext}`;
+
+    // For Twilio, we need to use basic auth to download media
+    const accountSid = process.env.TWILIO_ACCOUNT_SID;
+    const authToken = process.env.TWILIO_AUTH_TOKEN;
+
+    const uploadResult = await uploadFromUrl(
+      mediaUrl,
+      S3_FOLDERS.WHATSAPP_MEDIA,
+      filename,
+      {
+        userId: profile.userId,
+        auth: accountSid && authToken ? {
+          username: accountSid,
+          password: authToken,
+        } : undefined,
+      }
+    );
+
+    if (!uploadResult.success) {
+      logger.error('Failed to upload media to S3:', uploadResult.error);
+      return;
+    }
+
+    // Save media record to database
+    await prisma.media.create({
+      data: {
+        userId: profile.userId,
+        ensaioId: message.ensaioId || null,
+        tipo,
+        nome: filename,
+        s3Key: uploadResult.key!,
+        s3Url: uploadResult.url!,
+        contentType: mediaType,
+        tamanho: 0, // We don't know the size yet, could update later
+        whatsappMsgId: message.id,
+      },
+    });
+
+    // Update WhatsApp message with the S3 URL
+    await prisma.whatsAppMessage.update({
+      where: { id: message.id },
+      data: {
+        mediaUrl: uploadResult.url,
+      },
+    });
+
+    logger.info('Media uploaded to S3:', {
+      key: uploadResult.key,
+      type: tipo,
+      userId: profile.userId,
+    });
+  } catch (error: any) {
+    logger.error('Error processing media:', error);
+  }
 }
 
 /**
@@ -303,16 +447,33 @@ async function findUserByPhoneNumber(phoneNumber: string): Promise<any> {
   // Normalize phone number (remove +, spaces, etc.)
   const normalizedPhone = phoneNumber.replace(/[^\d]/g, '');
 
-  // In a real implementation, you'd have a phone number field in profiles
-  // For now, we search by email or use a mapping table
-  // This is a placeholder - you'll need to implement based on your user model
-  logger.info(`Looking up user by phone: ${normalizedPhone}`);
+  // Try different formats
+  const phoneVariants = [
+    normalizedPhone,                    // 5511999999999
+    `+${normalizedPhone}`,              // +5511999999999
+    normalizedPhone.slice(-11),         // Last 11 digits (Brazilian format)
+    normalizedPhone.slice(-10),         // Last 10 digits
+  ];
+
+  logger.info(`Looking up user by phone: ${normalizedPhone}`, { phoneVariants });
   
-  return await prisma.profile.findFirst({
+  // Search for profile with matching phone number
+  const profile = await prisma.profile.findFirst({
     where: {
-      // You'll need to add phone number to profile or create a mapping
-      // For now, returning null will be handled by the caller
+      OR: phoneVariants.map(phone => ({
+        telefone: {
+          contains: phone.slice(-9) // Match last 9 digits to handle various formats
+        }
+      }))
     }
   });
+
+  if (profile) {
+    logger.info(`Found user ${profile.userId} for phone ${normalizedPhone}`);
+    return profile;
+  }
+
+  logger.warn(`No user found for phone number: ${normalizedPhone}`);
+  return null;
 }
 

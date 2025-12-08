@@ -370,9 +370,9 @@ const EnsaioDetalhe = () => {
                   <p className="text-lg mt-1">
                     {ensaio.tratamento?.dataAplicacao ? 
                       new Date(ensaio.tratamento.dataAplicacao).toLocaleDateString("pt-BR", {
-                        day: "2-digit",
-                        month: "long",
-                        year: "numeric"
+                      day: "2-digit",
+                      month: "long",
+                      year: "numeric"
                       }) : "Não informado"
                     }
                   </p>

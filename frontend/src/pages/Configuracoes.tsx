@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,11 +7,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
-import { ArrowLeft, Upload, Plus, X, Save, Building2, Loader2 } from "lucide-react";
+import { ArrowLeft, Plus, X, Save, Building2, Loader2, ImagePlus, Smartphone, CheckCircle, MessageSquare } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
-import { fetchFazendas, createFazenda, updateFazenda, FazendaItem } from "@/lib/api";
+import { fetchFazendas, createFazenda, FazendaItem, fetchProfile, updateProfile, verifyPhone, fetchWhatsAppMessages, ProfileData, WhatsAppMessageItem } from "@/lib/api";
+import { Badge } from "@/components/ui/badge";
 
 interface Fazenda {
   id: string;
@@ -39,7 +40,14 @@ const Configuracoes = () => {
   const [fazendaSelecionada, setFazendaSelecionada] = useState<Fazenda | null>(null);
   const [config, setConfig] = useState<ConfiguracaoRelatorio | null>(null);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
+
+  // Profile & WhatsApp state
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [telefoneInput, setTelefoneInput] = useState("");
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [verifyingPhone, setVerifyingPhone] = useState(false);
+  const [whatsappMessages, setWhatsappMessages] = useState<WhatsAppMessageItem[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
 
   const [novaFazenda, setNovaFazenda] = useState({
     nome: "",
@@ -49,8 +57,13 @@ const Configuracoes = () => {
     telefone: "",
     email: "",
   });
+  const [novaFazendaLogo, setNovaFazendaLogo] = useState<File | null>(null);
+  const [novaFazendaLogoPreview, setNovaFazendaLogoPreview] = useState<string | null>(null);
 
   const [novoCampo, setNovoCampo] = useState({ label: "", valor: "" });
+  
+  // Ref for file input
+  const novaFazendaLogoRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     carregarDados();
@@ -82,22 +95,22 @@ const Configuracoes = () => {
       }
 
       // Carregar configuração do Supabase por user_id apenas (sem fazenda_id pois fazendas estão no MySQL)
-      const { data: configData, error: configError } = await supabase
-        .from("configuracoes_relatorio")
-        .select("*")
-        .eq("user_id", user.id)
+        const { data: configData, error: configError } = await supabase
+          .from("configuracoes_relatorio")
+          .select("*")
+          .eq("user_id", user.id)
         .maybeSingle();
 
-      if (configError && configError.code !== "PGRST116") {
+        if (configError && configError.code !== "PGRST116") {
         console.error("Erro ao carregar configuração:", configError);
-      }
+        }
 
-      if (configData) {
-        setConfig({
-          ...configData,
-          campos_adicionais: (configData.campos_adicionais as Array<{ label: string; valor: string }>) || [],
-        });
-      } else {
+        if (configData) {
+          setConfig({
+            ...configData,
+            campos_adicionais: (configData.campos_adicionais as Array<{ label: string; valor: string }>) || [],
+          });
+        } else {
         // Criar configuração padrão (sem fazenda_id para evitar conflito de foreign key)
         try {
           const { data: novaConfig, error: criarError } = await supabase
@@ -123,11 +136,11 @@ const Configuracoes = () => {
               campos_adicionais: [],
             });
           } else if (novaConfig) {
-            setConfig({
-              ...novaConfig,
-              campos_adicionais: (novaConfig.campos_adicionais as Array<{ label: string; valor: string }>) || [],
-            });
-          }
+          setConfig({
+            ...novaConfig,
+            campos_adicionais: (novaConfig.campos_adicionais as Array<{ label: string; valor: string }>) || [],
+          });
+        }
         } catch (insertError: any) {
           console.error("Erro ao inserir configuração:", insertError);
           setConfig({
@@ -139,6 +152,14 @@ const Configuracoes = () => {
             campos_adicionais: [],
           });
         }
+      }
+      // Carregar perfil do backend
+      try {
+        const { data: profileData } = await fetchProfile();
+        setProfile(profileData);
+        setTelefoneInput(profileData.telefone || "");
+      } catch (profileError: any) {
+        console.error("Erro ao carregar perfil:", profileError);
       }
     } catch (error: any) {
       console.error("Erro ao carregar dados:", error);
@@ -152,51 +173,121 @@ const Configuracoes = () => {
     }
   };
 
-  const handleUploadLogo = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    if (!event.target.files || !event.target.files[0] || !fazendaSelecionada || !user) return;
+  // Load WhatsApp messages
+  const carregarMensagensWhatsApp = async () => {
+    setLoadingMessages(true);
+    try {
+      const { data } = await fetchWhatsAppMessages({ limit: 20 });
+      setWhatsappMessages(data);
+    } catch (error: any) {
+      console.error("Erro ao carregar mensagens:", error);
+    } finally {
+      setLoadingMessages(false);
+    }
+  };
 
-    const file = event.target.files[0];
+  // Save phone number
+  const handleSalvarTelefone = async () => {
+    if (!telefoneInput) {
+      toast({
+        title: "Telefone obrigatório",
+        description: "Informe um número de telefone válido.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setSavingPhone(true);
+    try {
+      const { data } = await updateProfile({ telefone: telefoneInput });
+      setProfile(data);
+      setTelefoneInput(data.telefone || "");
+      toast({
+        title: "Telefone salvo!",
+        description: "Seu número foi atualizado com sucesso.",
+      });
+    } catch (error: any) {
+      console.error("Erro ao salvar telefone:", error);
+      toast({
+        title: "Erro",
+        description: error.message || "Não foi possível salvar o telefone.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  // Verify phone number
+  const handleVerificarTelefone = async () => {
+    setVerifyingPhone(true);
+    try {
+      const result = await verifyPhone();
+      if (result.verified) {
+        setProfile(prev => prev ? { ...prev, telefoneVerificado: true } : null);
+        toast({
+          title: "Telefone verificado!",
+          description: "Agora você pode usar o WhatsApp para gerenciar ensaios.",
+        });
+      } else {
+        toast({
+          title: "Código enviado",
+          description: "Verifique seu WhatsApp para confirmar.",
+        });
+      }
+    } catch (error: any) {
+      console.error("Erro ao verificar telefone:", error);
+      toast({
+        title: "Erro",
+        description: error.message || "Não foi possível verificar o telefone.",
+        variant: "destructive",
+      });
+    } finally {
+      setVerifyingPhone(false);
+    }
+  };
+
+  // Helper function to upload a file to Supabase storage
+  const uploadLogoToStorage = async (file: File): Promise<string> => {
+    if (!user) throw new Error("User not authenticated");
+    
     const fileExt = file.name.split(".").pop();
     const fileName = `${user.id}/${Date.now()}.${fileExt}`;
 
-    setUploading(true);
-
-    try {
-      // Upload para storage do Supabase
       const { error: uploadError } = await supabase.storage
         .from("fazenda-logos")
         .upload(fileName, file);
 
       if (uploadError) throw uploadError;
 
-      // Obter URL pública
       const { data: { publicUrl } } = supabase.storage
         .from("fazenda-logos")
         .getPublicUrl(fileName);
 
-      // Atualizar fazenda via backend API
-      await updateFazenda(fazendaSelecionada.id, { logoUrl: publicUrl });
+    return publicUrl;
+  };
 
-      setFazendaSelecionada({ ...fazendaSelecionada, logoUrl: publicUrl });
-      
-      // Update fazenda in the list too
-      setFazendas(fazendas.map(f => 
-        f.id === fazendaSelecionada.id ? { ...f, logoUrl: publicUrl } : f
-      ));
+  // Handle logo selection for new farm
+  const handleNovaFazendaLogoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.files || !event.target.files[0]) return;
+    
+    const file = event.target.files[0];
+    setNovaFazendaLogo(file);
+    
+    // Create preview URL
+    const previewUrl = URL.createObjectURL(file);
+    setNovaFazendaLogoPreview(previewUrl);
+  };
 
-      toast({
-        title: "Logo atualizado!",
-        description: "O logo da fazenda foi atualizado com sucesso.",
-      });
-    } catch (error: any) {
-      console.error("Erro ao fazer upload:", error);
-      toast({
-        title: "Erro no upload",
-        description: error.message || "Não foi possível fazer upload do logo.",
-        variant: "destructive",
-      });
-    } finally {
-      setUploading(false);
+  // Clear the new farm logo
+  const clearNovaFazendaLogo = () => {
+    setNovaFazendaLogo(null);
+    if (novaFazendaLogoPreview) {
+      URL.revokeObjectURL(novaFazendaLogoPreview);
+      setNovaFazendaLogoPreview(null);
+    }
+    if (novaFazendaLogoRef.current) {
+      novaFazendaLogoRef.current.value = "";
     }
   };
 
@@ -214,6 +305,22 @@ const Configuracoes = () => {
 
     setCreatingFazenda(true);
     try {
+      // First, upload the logo if one was selected
+      let logoUrl: string | undefined;
+      if (novaFazendaLogo) {
+        try {
+          logoUrl = await uploadLogoToStorage(novaFazendaLogo);
+        } catch (uploadError: any) {
+          console.error("Erro ao fazer upload do logo:", uploadError);
+          // Continue without logo if upload fails
+          toast({
+            title: "Aviso",
+            description: "Não foi possível fazer upload do logo, mas a fazenda será criada.",
+            variant: "default",
+          });
+        }
+      }
+
       const { data } = await createFazenda({
         nome: novaFazenda.nome,
         endereco: novaFazenda.endereco || undefined,
@@ -221,12 +328,13 @@ const Configuracoes = () => {
         estado: novaFazenda.estado || undefined,
         telefone: novaFazenda.telefone || undefined,
         email: novaFazenda.email || undefined,
+        logoUrl: logoUrl,
       });
 
       const newFazenda: Fazenda = {
         id: data.id,
         nome: data.nome,
-        logoUrl: data.logoUrl || null,
+        logoUrl: data.logoUrl || logoUrl || null,
         endereco: data.endereco || null,
         cidade: data.cidade || null,
         estado: data.estado || null,
@@ -244,6 +352,9 @@ const Configuracoes = () => {
         telefone: "",
         email: "",
       });
+      
+      // Clear logo preview
+      clearNovaFazendaLogo();
 
       toast({
         title: "Fazenda criada!",
@@ -290,17 +401,17 @@ const Configuracoes = () => {
         }
       } else {
         // Atualizar configuração existente
-        const { error } = await supabase
-          .from("configuracoes_relatorio")
-          .update({
-            incluir_logo: config.incluir_logo,
-            incluir_rodape_customizado: config.incluir_rodape_customizado,
-            texto_rodape: config.texto_rodape,
-            campos_adicionais: config.campos_adicionais,
-          })
-          .eq("id", config.id);
+      const { error } = await supabase
+        .from("configuracoes_relatorio")
+        .update({
+          incluir_logo: config.incluir_logo,
+          incluir_rodape_customizado: config.incluir_rodape_customizado,
+          texto_rodape: config.texto_rodape,
+          campos_adicionais: config.campos_adicionais,
+        })
+        .eq("id", config.id);
 
-        if (error) throw error;
+      if (error) throw error;
       }
 
       toast({
@@ -359,8 +470,9 @@ const Configuracoes = () => {
         </div>
 
         <Tabs defaultValue="fazendas" className="w-full">
-          <TabsList className="grid w-full grid-cols-2">
+          <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="fazendas">Fazendas</TabsTrigger>
+            <TabsTrigger value="whatsapp" onClick={() => carregarMensagensWhatsApp()}>WhatsApp</TabsTrigger>
             <TabsTrigger value="relatorio">Relatório PDF</TabsTrigger>
           </TabsList>
 
@@ -429,48 +541,221 @@ const Configuracoes = () => {
                     />
                   </div>
                 </div>
-                <Button onClick={handleCriarFazenda} disabled={creatingFazenda}>
+                
+                {/* Logo Upload for New Farm */}
+                <div className="space-y-2">
+                  <Label>Logo da Fazenda (opcional)</Label>
+                  <div className="flex items-center gap-4">
+                    {novaFazendaLogoPreview ? (
+                      <div className="relative">
+                        <img
+                          src={novaFazendaLogoPreview}
+                          alt="Preview do logo"
+                          className="w-20 h-20 object-contain border rounded-lg bg-muted/30"
+                        />
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="icon"
+                          className="absolute -top-2 -right-2 w-6 h-6"
+                          onClick={clearNovaFazendaLogo}
+                        >
+                          <X className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="w-20 h-20 border-2 border-dashed rounded-lg flex items-center justify-center bg-muted/30">
+                        <Building2 className="w-8 h-8 text-muted-foreground" />
+                      </div>
+                    )}
+                    <div className="flex-1">
+                      <input
+                        ref={novaFazendaLogoRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleNovaFazendaLogoChange}
+                        className="hidden"
+                        id="novaFazendaLogo"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => novaFazendaLogoRef.current?.click()}
+                      >
+                        <ImagePlus className="w-4 h-4 mr-2" />
+                        {novaFazendaLogoPreview ? "Alterar Logo" : "Selecionar Logo"}
+                      </Button>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        JPG, PNG ou SVG. Máx. 2MB
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <Button onClick={handleCriarFazenda} disabled={creatingFazenda} className="w-full">
                   {creatingFazenda ? (
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
                   ) : (
-                    <Plus className="w-4 h-4 mr-2" />
+                  <Plus className="w-4 h-4 mr-2" />
                   )}
                   {creatingFazenda ? "Criando..." : "Criar Fazenda"}
                 </Button>
               </CardContent>
             </Card>
+          </TabsContent>
 
-            {fazendaSelecionada && (
-              <Card>
-                <CardHeader>
-                  <CardTitle>Logo da Fazenda</CardTitle>
-                  <CardDescription>
-                    {fazendaSelecionada.nome}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {fazendaSelecionada.logoUrl && (
-                    <div className="flex justify-center p-4 border rounded-lg bg-muted/30">
-                      <img
-                        src={fazendaSelecionada.logoUrl}
-                        alt="Logo da fazenda"
-                        className="max-h-32 object-contain"
-                      />
-                    </div>
-                  )}
+          <TabsContent value="whatsapp" className="space-y-6 mt-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Smartphone className="w-5 h-5" />
+                  Integração WhatsApp
+                </CardTitle>
+                <CardDescription>
+                  Configure seu número de telefone para gerenciar ensaios via WhatsApp
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-6">
+                <div className="space-y-4">
                   <div>
-                    <Label htmlFor="logo">Upload de Logo</Label>
-                    <Input
-                      id="logo"
-                      type="file"
-                      accept="image/*"
-                      onChange={handleUploadLogo}
-                      disabled={uploading}
-                    />
-                    <p className="text-sm text-muted-foreground mt-2">
-                      Formatos: JPG, PNG, SVG. Tamanho máximo: 2MB
+                    <Label htmlFor="telefoneWhatsapp">Número de Telefone</Label>
+                    <div className="flex gap-2 mt-1">
+                      <Input
+                        id="telefoneWhatsapp"
+                        value={telefoneInput}
+                        onChange={(e) => setTelefoneInput(e.target.value)}
+                        placeholder="(00) 00000-0000"
+                        className="flex-1"
+                      />
+                      <Button 
+                        onClick={handleSalvarTelefone} 
+                        disabled={savingPhone}
+                        variant="outline"
+                      >
+                        {savingPhone ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Save className="w-4 h-4" />
+                        )}
+                      </Button>
+                    </div>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      Informe seu número com DDD (ex: 11999999999)
                     </p>
                   </div>
+
+                  {profile?.telefone && (
+                    <div className="flex items-center justify-between p-4 border rounded-lg bg-muted/30">
+                      <div className="flex items-center gap-3">
+                        <Smartphone className="w-5 h-5 text-muted-foreground" />
+                        <div>
+                          <p className="font-medium">{profile.telefone}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            {profile.telefoneVerificado ? (
+                              <Badge variant="default" className="bg-green-600">
+                                <CheckCircle className="w-3 h-3 mr-1" />
+                                Verificado
+                              </Badge>
+                            ) : (
+                              <Badge variant="secondary">
+                                Não verificado
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      {!profile.telefoneVerificado && (
+                        <Button 
+                          onClick={handleVerificarTelefone}
+                          disabled={verifyingPhone}
+                          size="sm"
+                        >
+                          {verifyingPhone ? (
+                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                          ) : null}
+                          Verificar
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t pt-6">
+                  <h4 className="font-medium mb-4">Como Usar</h4>
+                  <div className="space-y-3 text-sm text-muted-foreground">
+                    <p>Após verificar seu número, você pode gerenciar ensaios via WhatsApp usando comandos:</p>
+                    <ul className="list-disc list-inside space-y-1 ml-2">
+                      <li><code className="bg-muted px-1 rounded">/criar_ensaio</code> - Criar novo ensaio</li>
+                      <li><code className="bg-muted px-1 rounded">/meus_ensaios</code> - Listar seus ensaios</li>
+                      <li><code className="bg-muted px-1 rounded">/status &lt;id&gt;</code> - Ver status de um ensaio</li>
+                      <li><code className="bg-muted px-1 rounded">/adicionar_tratamento</code> - Adicionar tratamento</li>
+                      <li><code className="bg-muted px-1 rounded">/adicionar_produtividade</code> - Registrar produtividade</li>
+                      <li><code className="bg-muted px-1 rounded">/ajuda</code> - Ver todos os comandos</li>
+                    </ul>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {profile?.telefoneVerificado && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <MessageSquare className="w-5 h-5" />
+                    Mensagens Recentes
+                  </CardTitle>
+                  <CardDescription>
+                    Últimas mensagens recebidas via WhatsApp
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {loadingMessages ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+                    </div>
+                  ) : whatsappMessages.length === 0 ? (
+                    <div className="text-center py-8 text-muted-foreground">
+                      <MessageSquare className="w-12 h-12 mx-auto mb-2 opacity-50" />
+                      <p>Nenhuma mensagem recebida ainda</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {whatsappMessages.map((msg) => (
+                        <div 
+                          key={msg.id} 
+                          className="flex items-start gap-3 p-3 border rounded-lg"
+                        >
+                          <div className="flex-1">
+                            <div className="flex items-center gap-2 mb-1">
+                              {msg.command && (
+                                <Badge variant="outline" className="text-xs">
+                                  {msg.command}
+                                </Badge>
+                              )}
+                              {msg.processed ? (
+                                <Badge variant="default" className="text-xs bg-green-600">
+                                  Processado
+                                </Badge>
+                              ) : (
+                                <Badge variant="secondary" className="text-xs">
+                                  Pendente
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-sm">{msg.text || `[${msg.messageType}]`}</p>
+                            {msg.ensaio && (
+                              <p className="text-xs text-muted-foreground mt-1">
+                                Ensaio: {msg.ensaio.nome}
+                              </p>
+                            )}
+                            <p className="text-xs text-muted-foreground mt-1">
+                              {new Date(msg.createdAt).toLocaleString('pt-BR')}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )}

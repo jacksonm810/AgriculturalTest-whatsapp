@@ -12,20 +12,24 @@ datasource db {
 
 // User profiles (synced with Supabase auth)
 model Profile {
-  id        String   @id @default(uuid())
-  userId    String   @unique @map("user_id") // Supabase auth.users.id
-  nome      String
-  email     String   @unique
-  avatarUrl String?  @map("avatar_url")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id          String   @id @default(uuid())
+  userId      String   @unique @map("user_id") // Supabase auth.users.id
+  nome        String
+  email       String   @unique
+  telefone    String?  // Phone number for WhatsApp integration
+  telefoneVerificado Boolean @default(false) @map("telefone_verificado")
+  avatarUrl   String?  @map("avatar_url")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
   // Relations
   ensaios    Ensaio[]
   fazendas   Fazenda[]
   userRoles  UserRole[]
   whatsappMessages WhatsAppMessage[]
+  media      Media[]
 
+  @@index([telefone])
   @@map("profiles")
 }
 
@@ -113,6 +117,8 @@ model Ensaio {
   parcelas          Parcela[]
   eventos           EnsaioEvento[]
   whatsappMessages  WhatsAppMessage[]
+  media             Media[]
+  relatorios        Relatorio[]
 
   @@index([userId])
   @@index([status])
@@ -327,5 +333,56 @@ model RoiCalculo {
   updatedAt       DateTime @updatedAt @map("updated_at")
 
   @@map("roi_calculos")
+}
+
+// Media files (images, documents, etc.)
+model Media {
+  id            String      @id @default(uuid())
+  ensaioId      String?     @map("ensaio_id")
+  userId        String      @map("user_id")
+  tipo          MediaTipo
+  nome          String      // Original filename
+  s3Key         String      @map("s3_key") // S3 object key
+  s3Url         String      @map("s3_url") // Full S3 URL
+  contentType   String      @map("content_type")
+  tamanho       Int         // File size in bytes
+  descricao     String?     @db.Text
+  whatsappMsgId String?     @map("whatsapp_msg_id") // Reference to WhatsApp message if uploaded via WhatsApp
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  // Relations
+  ensaio        Ensaio?     @relation(fields: [ensaioId], references: [id], onDelete: SetNull)
+  profile       Profile     @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([ensaioId])
+  @@index([userId])
+  @@index([tipo])
+  @@map("media")
+}
+
+enum MediaTipo {
+  IMAGEM
+  DOCUMENTO
+  VIDEO
+  AUDIO
+}
+
+// Generated PDF reports
+model Relatorio {
+  id            String   @id @default(uuid())
+  ensaioId      String   @map("ensaio_id")
+  userId        String   @map("user_id")
+  nome          String   // Report name
+  s3Key         String   @map("s3_key")
+  s3Url         String   @map("s3_url")
+  tamanho       Int      // File size in bytes
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  // Relations
+  ensaio        Ensaio   @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
+
+  @@index([ensaioId])
+  @@index([userId])
+  @@map("relatorios")
 }
 
